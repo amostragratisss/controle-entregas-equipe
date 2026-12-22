@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CONTROLE DE ENTREGAS // EQUIPE</title>
+<meta name="theme-color" content="#0e100f">
+<meta name="application-name" content="Entregas Equipe">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Entregas Equipe">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -181,6 +188,14 @@ main{display:block}
 .cyc{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .cyc:last-child{border-bottom:0}
 
+.adj-chips{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--line)}
+.adj-chips button{background:var(--bg);border:0;border-right:1px solid var(--line);color:var(--tx2);font-family:var(--mono);font-size:12px;padding:7px 12px;cursor:pointer}
+.adj-chips button:last-child{border-right:0}
+.adj-chips button:hover{background:var(--cell-h);color:var(--tx)}
+.adj-prev{border:1px solid var(--line);background:var(--bg);padding:10px 12px;font-family:var(--mono);font-size:13px;font-variant-numeric:tabular-nums}
+.pos{color:var(--grn-a)}
+.neg{color:var(--red)}
+
 /* ---------- rodape ---------- */
 .foot{position:fixed;left:0;right:0;bottom:0;z-index:30;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--bg);border-top:1px solid var(--line);min-height:var(--foot-h)}
 .fcell{display:flex;align-items:center;justify-content:center;padding:6px 10px;border-right:1px solid var(--line);font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -336,7 +351,9 @@ const ERRORS = {
   rotulo_obrigatorio: 'INFORME O ROTULO DO NOVO CICLO',
   rotulo_igual_ao_atual: 'O NOVO CICLO PRECISA TER UM ROTULO DIFERENTE DO ATUAL',
   backup_invalido: 'ARQUIVO DE BACKUP INVALIDO',
-  acao_invalida: 'ACAO INVALIDA'
+  acao_invalida: 'ACAO INVALIDA',
+  pontos_negativos: 'O AJUSTE DEIXARIA O MEMBRO COM PONTOS NEGATIVOS',
+  ajuste_invalido: 'AJUSTE INVALIDO (USE UM NUMERO INTEIRO DIFERENTE DE ZERO, ATE 1000)'
 };
 const CACHE_KEY = 'cet_cache_v1';
 const USER_KEY = 'cet_user_v1';
@@ -348,6 +365,7 @@ const S = {
   settings: { cycle_label: '--', profit_total: 0 },
   tasks: [],
   cycles: [],
+  adjustments: [],
   user: null,            // { name, pin } validado no servidor
   tab: 'mural',
   sector: 'TODOS',
@@ -437,11 +455,24 @@ function calcSplit(profit, ptsMap) {
   });
   return { profit, joaquim: round2(profit * JOAQUIM_SHARE), pot: round2(pot), retained: eligSum === 0, eligSum, members };
 }
-function currentPoints() {
+function rawPoints() {
   const m = { PEDRO: 0, RENAN: 0, MURILO: 0 };
   for (const t of S.tasks) if (t.status === 'concluida' && !t.archived && m.hasOwnProperty(t.assigned_to)) m[t.assigned_to] += Number(t.points) || 0;
+  for (const a of S.adjustments) if (!a.archived && m.hasOwnProperty(a.member)) m[a.member] += Number(a.delta) || 0;
   return m;
 }
+function adjustTotals() {
+  const m = { PEDRO: 0, RENAN: 0, MURILO: 0 };
+  for (const a of S.adjustments) if (!a.archived && m.hasOwnProperty(a.member)) m[a.member] += Number(a.delta) || 0;
+  return m;
+}
+/* pontos do ciclo = tarefas concluidas + ajustes manuais do admin (nunca abaixo de zero) */
+function currentPoints() {
+  const m = rawPoints();
+  for (const k in m) m[k] = Math.max(0, m[k]);
+  return m;
+}
+const signed = n => (n > 0 ? '+' : '') + n;
 function split() { return calcSplit(S.settings.profit_total, currentPoints()); }
 
 (function selfTest() {
@@ -460,12 +491,12 @@ function split() { return calcSplit(S.settings.profit_total, currentPoints()); }
    ===================================================================== */
 function saveCache() {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ settings: S.settings, tasks: S.tasks, cycles: S.cycles, savedAt: new Date().toISOString() }));
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ settings: S.settings, tasks: S.tasks, cycles: S.cycles, adjustments: S.adjustments, savedAt: new Date().toISOString() }));
   } catch (e) {
     // provavelmente estourou a cota por imagens base64: salva sem as imagens inline
     try {
       const slim = S.tasks.map(t => (t.proof_image_url && t.proof_image_url.startsWith('data:')) ? { ...t, proof_image_url: null } : t);
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ settings: S.settings, tasks: slim, cycles: S.cycles, savedAt: new Date().toISOString() }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ settings: S.settings, tasks: slim, cycles: S.cycles, adjustments: S.adjustments, savedAt: new Date().toISOString() }));
     } catch (e2) { /* ignora */ }
   }
 }
@@ -473,7 +504,7 @@ function loadCache() {
   try {
     const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
     if (c && Array.isArray(c.tasks)) {
-      S.settings = c.settings || S.settings; S.tasks = c.tasks; S.cycles = c.cycles || [];
+      S.settings = c.settings || S.settings; S.tasks = c.tasks; S.cycles = c.cycles || []; S.adjustments = c.adjustments || [];
       S.loadedAt = c.savedAt; S.fromCache = true;
       return true;
     }
@@ -487,13 +518,14 @@ function loadCache() {
 async function loadAll() {
   if (!sb) return;
   try {
-    const [st, tk, cy] = await Promise.all([
+    const [st, tk, cy, ad] = await Promise.all([
       sb.from('app_settings').select('cycle_label,profit_total,seq_esa,seq_arq,seq_rbx,updated_at').eq('id', 1).single(),
       sb.from('tasks').select('*').eq('archived', false).order('created_at', { ascending: true }),
-      sb.from('monthly_cycles').select('id,cycle_label,closed_at,profit_total,summary_json').order('closed_at', { ascending: false })
+      sb.from('monthly_cycles').select('id,cycle_label,closed_at,profit_total,summary_json').order('closed_at', { ascending: false }),
+      sb.from('point_adjustments').select('*').eq('archived', false).order('created_at', { ascending: false })
     ]);
-    if (st.error || tk.error || cy.error) throw (st.error || tk.error || cy.error);
-    S.settings = st.data; S.tasks = tk.data || []; S.cycles = cy.data || [];
+    if (st.error || tk.error || cy.error || ad.error) throw (st.error || tk.error || cy.error || ad.error);
+    S.settings = st.data; S.tasks = tk.data || []; S.cycles = cy.data || []; S.adjustments = ad.data || [];
     S.loadedAt = new Date().toISOString(); S.fromCache = false;
     saveCache();
   } catch (e) {
@@ -516,6 +548,7 @@ function initSupabase() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'monthly_cycles' }, scheduleReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'point_adjustments' }, scheduleReload)
     .subscribe(status => {
       const was = S.rt; S.rt = status; renderTele();
       if (status === 'SUBSCRIBED' && was !== 'SUBSCRIBED') scheduleReload();
@@ -774,6 +807,7 @@ function renderNav() {
         </select>
         ${S.user ? `<button class="btn btn-sm btn-ghost" data-act="logout">SAIR</button>` : ''}
       </div>
+      ${installEvt ? `<button class="btn btn-new" data-act="install">INSTALAR APP</button>` : ''}
       ${isAdmin() ? `<button class="btn btn-pri btn-new" data-act="new-task">+ NOVA TAREFA</button>` : ''}
     </div>`;
   $('#profileSel').addEventListener('change', e => login(e.target.value));
@@ -909,6 +943,8 @@ function renderPlacar() {
     (S.histSector === 'TODOS' || t.sector === S.histSector))
     .sort((a, b) => new Date(b.approved_at || 0) - new Date(a.approved_at || 0));
   const histPts = hist.reduce((a, t) => a + (Number(t.points) || 0), 0);
+  const adj = adjustTotals();
+  const adjList = S.adjustments.filter(a => !S.histMember || a.member === S.histMember);
   return `<div class="wrap">
     <h2 class="sec-title">CICLO ${esc(S.settings.cycle_label)} // DIVISAO DE LUCRO</h2>
     <div class="grid3">
@@ -928,9 +964,11 @@ function renderPlacar() {
         <div class="bar${m.eligible ? ' ok' : ''}"><i style="width:${Math.min(100, m.pts / MIN_PTS * 100).toFixed(1)}%"></i></div>
         <div class="bar-lbl"><span>0</span><span>${Math.min(m.pts, MIN_PTS)}/${MIN_PTS} MIN</span></div>
         <div class="row mt8" style="justify-content:space-between"><span class="money" style="font-size:15px">${pct(m.pct)} DO TOTAL</span><span class="money" style="font-size:15px">${brl(m.value)}</span></div>
+        ${adj[m.name] ? `<div class="meta">INCLUI AJUSTE MANUAL: <span class="${adj[m.name] > 0 ? 'pos' : 'neg'}">${signed(adj[m.name])} PTS</span></div>` : ''}
+        ${adm ? `<div class="mt8"><button class="btn btn-sm" data-act="adjust-points" data-v="${m.name}">AJUSTAR PONTOS</button></div>` : ''}
       </div>`).join('')}
     </div>
-    <div class="row mt8"><button class="btn" data-act="copy-placar">COPIAR PLACAR</button><span class="meta">TEXTO LIMPO PARA WHATSAPP / DISCORD</span></div>
+    <div class="row mt8"><button class="btn" data-act="copy-placar">COPIAR PLACAR</button>${adm ? `<button class="btn btn-pri" data-act="adjust-points" data-v="">AJUSTE MANUAL DE PONTOS</button>` : ''}<span class="meta">TEXTO LIMPO PARA WHATSAPP / DISCORD</span></div>
 
     <h2 class="sec-title mt" style="margin-top:24px">HISTORICO DE ENTREGAS & PROVAS ${S.histMember ? '// ' + esc(S.histMember) : '// TODOS'} <span class="mono">(${hist.length} ENTREGAS, ${histPts} PTS)</span></h2>
     <div class="toolbar">
@@ -939,6 +977,18 @@ function renderPlacar() {
       <button class="btn${!S.histMember ? ' btn-pri' : ''}" data-act="hist-member" data-v="">VER TODOS</button>
     </div>
     <table class="tbl">${HIST_HEAD}<tbody>${historyRows(hist)}</tbody></table>
+
+    <h2 class="sec-title" style="margin-top:24px">AJUSTES MANUAIS DE PONTOS ${S.histMember ? '// ' + esc(S.histMember) : '// TODOS'} <span class="mono">(${adjList.length})</span></h2>
+    <table class="tbl"><thead><tr><th>DATA</th><th>MEMBRO</th><th>AJUSTE</th><th>MOTIVO</th><th>POR</th>${adm ? '<th>ACAO</th>' : ''}</tr></thead><tbody>
+      ${adjList.length ? adjList.map(a => `<tr>
+        <td data-l="DATA" class="num">${fmtDT(a.created_at)}</td>
+        <td data-l="MEMBRO"><span>${esc(a.member)}</span></td>
+        <td data-l="AJUSTE" class="num ${a.delta > 0 ? 'pos' : 'neg'}">${signed(Number(a.delta))} PTS</td>
+        <td data-l="MOTIVO"><span>${a.reason ? esc(a.reason) : '--'}</span></td>
+        <td data-l="POR"><span>${esc(a.created_by || '--')}</span></td>
+        ${adm ? `<td data-l="ACAO"><button class="btn btn-sm btn-red" data-act="del-adjust" data-id="${esc(a.id)}">DESFAZER</button></td>` : ''}
+      </tr>`).join('') : `<tr><td colspan="6"><span class="empty">-- NENHUM AJUSTE MANUAL NESTE CICLO --</span></td></tr>`}
+    </tbody></table>
   </div>`;
 }
 function placarText() {
@@ -1049,6 +1099,9 @@ function renderConfig() {
       <div class="meta">CONEXAO: ${isOnline() ? 'ONLINE: REALTIME' : 'OFFLINE: CACHE LOCAL'} // CANAL: ${esc(S.rt)}</div>
       <div class="meta">ULTIMA SINCRONIZACAO: ${fmtDT(S.loadedAt)}</div>
       <div class="meta">TESTE DE CALCULO (R$ 4.000 / 45-35-20 PTS): ${window.__calcSplitTest ? '[OK]' : '[FALHOU]'}</div>
+      <div class="meta">APP: ${isStandalone() ? '[INSTALADO, JANELA PROPRIA]' : installEvt ? '[PRONTO PARA INSTALAR]' : '[NO NAVEGADOR]'}</div>
+      ${!isStandalone() ? (installEvt ? `<div class="row mt8"><button class="btn btn-pri btn-sm" data-act="install">INSTALAR APP NO COMPUTADOR</button></div>`
+        : `<div class="meta">PARA INSTALAR: NO CHROME OU EDGE, USE O ICONE DE INSTALAR NA BARRA DE ENDERECO, OU MENU > TRANSMITIR, SALVAR E COMPARTILHAR > INSTALAR PAGINA COMO APP.</div>`) : ''}
       <div class="row mt8"><button class="btn btn-sm" data-act="reload">RECARREGAR DADOS</button>${S.user ? `<button class="btn btn-sm" data-act="logout">SAIR DO PERFIL</button>` : ''}</div>
     </section>
     <section class="full">
@@ -1202,6 +1255,52 @@ function openManualModal() {
     if (r) { closeModal(ov); toast('LANCADO: +' + points + ' PTS PARA ' + $('[name=member]', ov).value + ' ' + ((r.task || {}).code || '')); }
   });
 }
+function openAdjustModal(member) {
+  const raw = rawPoints();
+  const body = `
+    <div class="two">
+      <div class="fld"><label>MEMBRO</label><select name="member">${MEMBERS.map(m => `<option value="${m}"${m === member ? ' selected' : ''}>${m}</option>`).join('')}</select></div>
+      <div class="fld"><label>TIPO DE AJUSTE</label><select name="mode">
+        <option value="delta">SOMAR / SUBTRAIR (+/-)</option>
+        <option value="total">DEFINIR TOTAL</option></select></div>
+    </div>
+    <div class="fld"><label data-vlabel>PONTOS A SOMAR (USE NEGATIVO PARA SUBTRAIR)</label><input class="inp mono" name="value" type="number" step="1" min="-1000" max="1000" autofocus></div>
+    <div class="fld adj-chips" data-chips>${[-10, -5, -1, 1, 5, 10, 20, 25].map(v => `<button type="button" data-chip="${v}">${signed(v)}</button>`).join('')}</div>
+    <div class="fld"><label>MOTIVO (OPCIONAL, FICA REGISTRADO)</label><input class="inp" name="reason" maxlength="300" placeholder="Ex.: bonus por entrega extra, correcao, penalidade"></div>
+    <div class="adj-prev" data-prev></div>
+    <div class="meta" data-err style="color:var(--red)"></div>`;
+  const ov = openModal('AJUSTE MANUAL DE PONTOS // ADMIN', body,
+    `<button class="btn" data-no>CANCELAR</button><button class="btn btn-pri" data-ok>SALVAR AJUSTE</button>`, { sticky: true });
+  const selM = $('[name=member]', ov), selMode = $('[name=mode]', ov), inp = $('[name=value]', ov), prev = $('[data-prev]', ov), err = $('[data-err]', ov);
+  const calc = () => {
+    const cur = raw[selM.value] || 0;
+    const v = parseInt(inp.value, 10);
+    if (!Number.isFinite(v)) return { cur, delta: null, next: cur };
+    const delta = selMode.value === 'total' ? v - cur : v;
+    return { cur, delta, next: cur + delta };
+  };
+  const upd = () => {
+    const c = calc();
+    $('[data-vlabel]', ov).textContent = selMode.value === 'total' ? 'NOVO TOTAL DE PONTOS DO CICLO' : 'PONTOS A SOMAR (USE NEGATIVO PARA SUBTRAIR)';
+    $('[data-chips]', ov).hidden = selMode.value === 'total';
+    prev.innerHTML = `${esc(selM.value)}: ATUAL <b>${c.cur}</b> PTS` + (c.delta == null ? '' :
+      ` // AJUSTE <b class="${c.delta >= 0 ? 'pos' : 'neg'}">${signed(c.delta)}</b> // NOVO TOTAL <b class="${c.next >= MIN_PTS ? 'pos' : 'neg'}">${c.next}</b> PTS`);
+    err.textContent = '';
+  };
+  selM.addEventListener('change', upd); selMode.addEventListener('change', () => { inp.value = ''; upd(); }); inp.addEventListener('input', upd);
+  ov.querySelectorAll('[data-chip]').forEach(b => b.addEventListener('click', () => { inp.value = (parseInt(inp.value, 10) || 0) + Number(b.dataset.chip); upd(); }));
+  upd();
+  $('[data-no]', ov).addEventListener('click', () => closeModal(ov));
+  $('[data-ok]', ov).addEventListener('click', async () => {
+    const c = calc();
+    if (c.delta == null) { err.textContent = 'INFORME UM NUMERO INTEIRO'; return; }
+    if (c.delta === 0) { err.textContent = 'SEM ALTERACAO: O AJUSTE E ZERO'; return; }
+    if (Math.abs(c.delta) > 1000) { err.textContent = 'AJUSTE MAXIMO DE 1000 PONTOS POR VEZ'; return; }
+    if (c.next < 0) { err.textContent = 'O TOTAL NAO PODE FICAR NEGATIVO'; return; }
+    const r = await rpc('admin_adjust_points', { p_admin_pin: S.user.pin, p_member: selM.value, p_delta: c.delta, p_reason: $('[name=reason]', ov).value.trim() });
+    if (r) { closeModal(ov); toast(selM.value + ': ' + signed(c.delta) + ' PTS // TOTAL ' + (r.total != null ? r.total : c.next)); }
+  });
+}
 async function openCycle(id) {
   const c = S.cycles.find(x => x.id === id); if (!c) return;
   let snap = null;
@@ -1222,6 +1321,10 @@ async function openCycle(id) {
     <table class="tbl mt"><thead><tr><th>MEMBRO</th><th>PTS</th><th>STATUS</th><th>% DO TOTAL</th><th>VALOR</th></tr></thead><tbody>
       ${mem.map(m => `<tr><td data-l="MEMBRO"><b>${esc(m.name)}</b></td><td data-l="PTS" class="num">${esc(m.pts)}</td><td data-l="STATUS">${m.eligible ? tag('ELEGIVEL', 'grn') : tag('ABAIXO MIN 30', 'red')}</td><td data-l="% DO TOTAL" class="num">${pct(m.pct)}</td><td data-l="VALOR" class="num">${brl(m.value)}</td></tr>`).join('')}
     </tbody></table>
+    ${Array.isArray(sm.adjustments) && sm.adjustments.length ? `<h3 class="sec-title mt">AJUSTES MANUAIS DO CICLO (${sm.adjustments.length})</h3>
+    <table class="tbl"><thead><tr><th>DATA</th><th>MEMBRO</th><th>AJUSTE</th><th>MOTIVO</th></tr></thead><tbody>
+      ${sm.adjustments.map(a => `<tr><td data-l="DATA" class="num">${fmtDT(a.created_at)}</td><td data-l="MEMBRO"><span>${esc(a.member)}</span></td><td data-l="AJUSTE" class="num">${signed(Number(a.delta))} PTS</td><td data-l="MOTIVO"><span>${a.reason ? esc(a.reason) : '--'}</span></td></tr>`).join('')}
+    </tbody></table>` : ''}
     <h3 class="sec-title mt">ENTREGAS CONCLUIDAS ARQUIVADAS (${snap ? tasks.length : '--'})</h3>
     ${snap ? `<table class="tbl">${HIST_HEAD}<tbody>${historyRows(tasks)}</tbody></table>` : `<div class="meta">SEM CONEXAO: LISTA DE ENTREGAS INDISPONIVEL NO MODO CACHE.</div>`}`;
   openModal('SNAPSHOT CONGELADO // CICLO ' + c.cycle_label, body, '', { wide: true });
@@ -1232,17 +1335,18 @@ async function openCycle(id) {
    ===================================================================== */
 async function exportBackup() {
   if (!sb || !navigator.onLine) { await uiAlert('SEM CONEXAO: EXPORTANDO SOMENTE O CACHE LOCAL.'); }
-  let data = { settings: S.settings, tasks: S.tasks, cycles: S.cycles };
+  let data = { settings: S.settings, tasks: S.tasks, cycles: S.cycles, adjustments: S.adjustments };
   if (sb && navigator.onLine) {
     setBusy(true);
     try {
-      const [st, tk, cy] = await Promise.all([
+      const [st, tk, cy, ad] = await Promise.all([
         sb.from('app_settings').select('*').eq('id', 1).single(),
         sb.from('tasks').select('*').order('created_at'),
-        sb.from('monthly_cycles').select('*').order('closed_at')
+        sb.from('monthly_cycles').select('*').order('closed_at'),
+        sb.from('point_adjustments').select('*').order('created_at')
       ]);
-      if (st.error || tk.error || cy.error) throw (st.error || tk.error || cy.error);
-      data = { settings: st.data, tasks: tk.data, cycles: cy.data };
+      if (st.error || tk.error || cy.error || ad.error) throw (st.error || tk.error || cy.error || ad.error);
+      data = { settings: st.data, tasks: tk.data, cycles: cy.data, adjustments: ad.data };
     } catch (e) { await uiAlert('FALHA AO LER DO SERVIDOR, EXPORTANDO CACHE: ' + (e.message || e)); }
     finally { setBusy(false); }
   }
@@ -1261,11 +1365,17 @@ async function importBackup(e) {
   try { data = JSON.parse(await f.text()); } catch (err) { await uiAlert('ARQUIVO JSON INVALIDO'); return; }
   if (!data || typeof data !== 'object' || !Array.isArray(data.tasks)) { await uiAlert('ARQUIVO NAO PARECE UM BACKUP DESTE APP (FALTA "tasks").'); return; }
   const nT = data.tasks.length, nC = Array.isArray(data.cycles) ? data.cycles.length : 0;
-  const go = await uiConfirm(`IMPORTAR ${nT} TAREFA(S) E ${nC} SNAPSHOT(S)?\nTAREFAS COM O MESMO ID SERAO SOBRESCRITAS.\nSNAPSHOTS EXISTENTES NAO SAO ALTERADOS.`, 'IMPORTAR', 'amb');
+  const go = await uiConfirm(`IMPORTAR ${nT} TAREFA(S), ${nC} SNAPSHOT(S) E ${Array.isArray(data.adjustments) ? data.adjustments.length : 0} AJUSTE(S) DE PONTOS?\nTAREFAS COM O MESMO ID SERAO SOBRESCRITAS.\nSNAPSHOTS EXISTENTES NAO SAO ALTERADOS.`, 'IMPORTAR', 'amb');
   if (!go) return;
   const payload = { settings: data.settings || null, tasks: data.tasks, cycles: Array.isArray(data.cycles) ? data.cycles : [] };
   const r = await rpc('admin_import_backup', { p_admin_pin: S.user.pin, p_data: payload });
-  if (r) await uiAlert(`BACKUP IMPORTADO.\nTAREFAS: ${r.tasks}\nSNAPSHOTS NOVOS: ${r.cycles}`, 'OK');
+  if (!r) return;
+  let nA = 0;
+  if (Array.isArray(data.adjustments) && data.adjustments.length) {
+    const ra = await rpc('admin_import_adjustments', { p_admin_pin: S.user.pin, p_rows: data.adjustments });
+    if (ra) nA = ra.adjustments;
+  }
+  await uiAlert(`BACKUP IMPORTADO.\nTAREFAS: ${r.tasks}\nSNAPSHOTS NOVOS: ${r.cycles}\nAJUSTES DE PONTOS NOVOS: ${nA}`, 'OK');
 }
 
 /* =====================================================================
@@ -1384,6 +1494,16 @@ async function onAction(act, el) {
       break;
     }
     case 'export': if (isAdmin()) await exportBackup(); break;
+    case 'adjust-points': if (isAdmin()) openAdjustModal(el.dataset.v || MEMBERS[0]); break;
+    case 'del-adjust': {
+      if (!isAdmin()) break;
+      const a = S.adjustments.find(x => x.id === id); if (!a) break;
+      if (!await uiConfirm(`DESFAZER O AJUSTE DE ${signed(Number(a.delta))} PTS DE ${a.member}?`, 'DESFAZER', 'red')) break;
+      const r = await rpc('admin_delete_adjustment', { p_admin_pin: S.user.pin, p_id: a.id });
+      if (r) toast('AJUSTE DESFEITO: ' + a.member + ' ' + signed(-Number(a.delta)) + ' PTS');
+      break;
+    }
+    case 'install': await installApp(); break;
   }
 }
 async function saveProfit(raw) {
@@ -1399,6 +1519,24 @@ document.addEventListener('click', e => {
   e.preventDefault();
   onAction(el.dataset.act, el);
 });
+
+/* =====================================================================
+   APP INSTALAVEL (PWA)
+   ===================================================================== */
+let installEvt = null;
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; renderNav(); if (S.tab === 'config') renderMain(); });
+window.addEventListener('appinstalled', () => { installEvt = null; render(); toast('APP INSTALADO NO COMPUTADOR'); });
+async function installApp() {
+  if (!installEvt) { await uiAlert('PARA INSTALAR, ABRA ESTE SITE NO CHROME OU NO EDGE E USE O ICONE DE INSTALAR NA BARRA DE ENDERECO.\nSE O APP JA ESTIVER INSTALADO, ABRA PELO ATALHO DA AREA DE TRABALHO OU DO MENU INICIAR.'); return; }
+  const ev = installEvt; installEvt = null;
+  ev.prompt();
+  try { await ev.userChoice; } catch (e) { }
+  render();
+}
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(e => console.warn('service worker', e)));
+}
 
 /* =====================================================================
    INICIALIZACAO

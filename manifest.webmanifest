@@ -1,0 +1,19 @@
+{
+  "name": "Controle de Entregas // Equipe",
+  "short_name": "Entregas Equipe",
+  "description": "Mural de tarefas, aprovacao de provas, placar e divisao de lucros da equipe.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#0e100f",
+  "theme_color": "#0e100f",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
